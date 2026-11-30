@@ -1,15 +1,11 @@
 <script setup>
 /**
  * DocType-style picker for LYQD Payment Category (CRM Link pattern).
- * Uses frappe-ui Combobox + Create New footer; values are category labels
- * (server resolves to Link names on save).
+ * Combobox shows category_name; v-model is the Link docname for insert/save.
  */
 import { computed, ref, watch } from 'vue'
 import { Button, Combobox } from 'frappe-ui'
-import {
-  DEFAULT_CATEGORY_LABELS,
-  fetchPaymentCategoryOptions,
-} from '@/utils/paymentCategories'
+import { fetchPaymentCategoryOptions } from '@/utils/paymentCategories'
 import CreatePaymentCategoryDialog from '@/components/CreatePaymentCategoryDialog.vue'
 
 const props = defineProps({
@@ -25,29 +21,69 @@ const props = defineProps({
 const model = defineModel({ type: String, default: '' })
 const emit = defineEmits(['change', 'created'])
 
-const options = ref(
-  DEFAULT_CATEGORY_LABELS.map((c) => ({ label: c, value: c })),
-)
+/** Only company categories for the current cash effect — never seed all defaults. */
+const options = ref([])
 const loading = ref(false)
 const showCreate = ref(false)
 const createSeed = ref('')
 
-const comboboxOptions = computed(() => {
-  const list = [...options.value]
-  if (model.value && !list.some((o) => o.value === model.value)) {
-    list.unshift({ label: model.value, value: model.value })
+const comboboxOptions = computed(() => options.value)
+
+function labelFor(linkOrLabel) {
+  const want = (linkOrLabel || '').trim()
+  if (!want) return ''
+  const hit = (options.value || []).find(
+    (o) => o.value === want || o.label === want,
+  )
+  return hit?.label || ''
+}
+
+function coerceToAllowed(preferred) {
+  const list = options.value || []
+  if (!list.length) return preferred || ''
+  const want = (preferred || '').trim()
+  if (want && list.some((o) => o.value === want)) return want
+  if (want) {
+    const lower = want.toLowerCase()
+    const byLabel = list.find((o) => String(o.label).toLowerCase() === lower)
+    if (byLabel) return byLabel.value
+    // Autoname Company-Label (seed alias Vendor → …-Vendor while label is Vendor Invoice)
+    const bySuffix = list.find((o) => {
+      const v = String(o.value)
+      return v.endsWith(`-${want}`) || v.toLowerCase().endsWith(`-${lower}`)
+    })
+    if (bySuffix) return bySuffix.value
+    const starts = list.find((o) => String(o.label).toLowerCase().startsWith(lower))
+    if (starts) return starts.value
+    const includes = list.find((o) => String(o.label).toLowerCase().includes(lower))
+    if (includes) return includes.value
   }
-  return list
-})
+  const other = list.find((o) => o.label === 'Other')
+  return other?.value || list[0]?.value || ''
+}
+
+function applyCoerced(preferred) {
+  const next = coerceToAllowed(preferred)
+  if (next !== (model.value || '')) {
+    model.value = next
+    emit('change', next, labelFor(next))
+  } else if (!model.value && next) {
+    model.value = next
+  }
+}
 
 async function reload() {
-  if (!props.company) return
+  if (!props.company) {
+    options.value = []
+    return
+  }
   loading.value = true
   try {
     const opts = await fetchPaymentCategoryOptions(props.company, props.cashEffect)
-    if (opts.length) options.value = opts
+    options.value = opts || []
+    applyCoerced(model.value)
   } catch {
-    /* keep fallbacks */
+    options.value = []
   } finally {
     loading.value = false
   }
@@ -59,30 +95,45 @@ watch(
   { immediate: true },
 )
 
+// When accept/edit sets a label or stale Link before options load, coerce to Link
+watch(
+  () => model.value,
+  (val) => {
+    if (loading.value || !(options.value || []).length) return
+    const coerced = coerceToAllowed(val)
+    if (coerced && coerced !== val) {
+      model.value = coerced
+      emit('change', coerced, labelFor(coerced))
+    }
+  },
+)
+
 function onModelUpdate(val) {
   const next = val == null ? '' : String(val)
   model.value = next
-  emit('change', next)
+  emit('change', next, labelFor(next))
 }
 
 function openCreate(query) {
-  createSeed.value = (query || model.value || '').trim()
+  const fromQuery = (query || '').trim()
+  createSeed.value = fromQuery || labelFor(model.value) || ''
   showCreate.value = true
 }
 
 function onCreated(row) {
-  const name = row?.category_name
-  if (!name) return
-  if (!options.value.some((o) => o.value === name)) {
-    options.value = [{ label: name, value: name }, ...options.value]
+  const linkName = row?.name
+  const label = row?.category_name
+  if (!linkName) return
+  if (!options.value.some((o) => o.value === linkName)) {
+    options.value = [{ label: label || linkName, value: linkName }, ...options.value]
   }
-  model.value = name
-  emit('change', name)
+  model.value = linkName
+  emit('change', linkName, label || labelFor(linkName))
   emit('created', row)
   reload()
 }
 
-defineExpose({ reload })
+defineExpose({ reload, labelFor })
 </script>
 
 <template>

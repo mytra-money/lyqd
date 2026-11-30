@@ -73,6 +73,7 @@
                     v-if="canSplit"
                     size="sm"
                     variant="outline"
+                    :loading="splitOpening"
                     @click="emit('split'); close()"
                   >
                     {{ splitLabel }}…
@@ -173,6 +174,7 @@
               size="sm"
               variant="ghost"
               class="!h-auto !px-1.5 !py-0.5 !text-xs !font-normal !text-gray-600 hover:!bg-gray-100"
+              :loading="splitOpening"
               :title="splitLabel + ' into dated rows'"
               @click="emit('split')"
             >
@@ -353,6 +355,8 @@ const props = defineProps({
   canSplit: { type: Boolean, default: false },
   refreshing: { type: Boolean, default: false },
   freezing: { type: Boolean, default: false },
+  /** Preview in flight for Split / Re-split on this row. */
+  splitOpening: { type: Boolean, default: false },
   /** Slightly denser hover / amount styling used on the Commitments plan list. */
   hoverable: { type: Boolean, default: false },
 })

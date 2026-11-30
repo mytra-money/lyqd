@@ -2,6 +2,7 @@ import { call } from 'frappe-ui'
 
 /**
  * Load company payment categories for the plan form.
+ * Combobox shows ``label`` (category_name); ``value`` is the Link docname.
  * @param {string} company
  * @param {string} [cashEffect] Outflow | Inflow | Setoff
  * @returns {Promise<{ label: string, value: string }[]>}
@@ -14,11 +15,11 @@ export async function fetchPaymentCategoryOptions(company, cashEffect) {
   })
   return (rows || []).map((r) => ({
     label: r.category_name,
-    value: r.category_name,
+    value: r.name,
   }))
 }
 
-/** Fallback labels matching seeded defaults (offline / empty company). */
+/** Fallback labels matching seeded defaults (offline / empty company / title sync). */
 export const DEFAULT_CATEGORY_LABELS = [
   'Salary',
   'Import-LC',

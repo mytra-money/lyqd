@@ -138,6 +138,7 @@
           :can-split="canSplitRow(row)"
           :refreshing="refreshing === row.name"
           :freezing="freezing === row.name"
+          :split-opening="splitOpening && splitForm.name === row.name"
           @toggle-group="toggleGroup(row.name)"
           @edit="(payload) => edit(payload?._schedule ? payload : row)"
           @mark-paid="(payload) => markPaid(payload?._schedule ? payload : row)"
@@ -424,22 +425,21 @@
             <p class="text-sm text-gray-600">
               {{ form.title }}
             </p>
+            <FormControl v-model="form.due_date" type="date" label="Due date" />
             <div
               class="rounded-md border border-gray-100 bg-gray-50 px-3 py-2 text-sm text-gray-800"
             >
               <div class="flex justify-between gap-3">
-                <span class="text-gray-500">Due</span>
-                <span class="font-medium tabular-nums">{{ form.due_date || '—' }}</span>
-              </div>
-              <div class="mt-1 flex justify-between gap-3">
                 <span class="text-gray-500">Amount</span>
                 <span class="font-medium tabular-nums">{{ formatINR(form.amount) }}</span>
               </div>
-              <div class="mt-1 flex justify-between gap-3">
-                <span class="text-gray-500">Status</span>
-                <span class="font-medium">{{ form.status || 'Planned' }}</span>
-              </div>
             </div>
+            <FormControl
+              v-model="form.status"
+              type="select"
+              label="Status"
+              :options="splitLineStatusOptions"
+            />
             <FormControl
               v-if="form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff'"
               v-model="form.probability"
@@ -452,8 +452,12 @@
               v-if="form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff'"
               class="rounded-md border border-emerald-100 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
             >
-              Expected cash for this installment uses this probability. Amount and due date come
-              from the split schedule — use Re-split to change them.
+              Expected cash for this installment uses this probability. Amount is set by the
+              split schedule — use Re-split to remap amounts.
+            </p>
+            <p v-else class="text-xs text-gray-500">
+              Amount is set by the split schedule. Use Re-split to remap amounts. Mark Paid by
+              mistake? Set Status back to Planned.
             </p>
             <p v-if="form.source_doctype" class="text-xs text-gray-500">
               Source {{ form.source_doctype }} {{ form.source_name }}
@@ -487,43 +491,67 @@
               <div class="text-xs font-medium uppercase tracking-wide text-gray-500">
                 Split schedule
               </div>
-              <ul class="divide-y divide-gray-100 overflow-hidden rounded-md border border-gray-200">
-                <li
-                  v-for="(line, idx) in form.splits"
-                  :key="line.name || idx"
-                  class="space-y-2 bg-white px-3 py-2.5"
+              <List
+                class="overflow-hidden rounded-md border border-gray-200 list-row-px-3"
+                :columns="splitScheduleColumns"
+              >
+                <ListHeader>
+                  <ListHeaderCell>#</ListHeaderCell>
+                  <ListHeaderCell>Due</ListHeaderCell>
+                  <ListHeaderCell class="justify-end">Amount</ListHeaderCell>
+                  <ListHeaderCell>Status</ListHeaderCell>
+                  <ListHeaderCell
+                    v-if="form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff'"
+                    class="justify-end"
+                  >
+                    Prob.
+                  </ListHeaderCell>
+                </ListHeader>
+                <ListRows
+                  :items="form.splits || []"
+                  :row-key="(item, index) => item.name || String(index)"
+                  v-slot="{ item, index, value }"
                 >
-                  <div class="flex items-start justify-between gap-2 text-sm">
-                    <div class="min-w-0">
-                      <div class="font-medium text-gray-900">
-                        {{ splitPartLabel(idx + 1, form.splits.length) || `Part ${idx + 1}` }}
-                        <span
-                          v-if="line.status === 'Paid'"
-                          class="ml-1 rounded bg-gray-100 px-1 py-px text-[10px] font-medium text-gray-600"
-                          >Paid</span
-                        >
-                      </div>
-                      <div class="mt-0.5 text-xs text-gray-500">
-                        Due {{ line.due_date || '—' }} ·
-                        <span class="tabular-nums">{{ formatINR(line.amount) }}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <FormControl
-                    v-if="
-                      (form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff') &&
-                      line.status !== 'Paid'
-                    "
-                    v-model="line.probability"
-                    type="number"
-                    label="Probability (%)"
-                    :min="0"
-                    :max="100"
-                  />
-                </li>
-              </ul>
+                  <ListRow :value="value">
+                    <ListCell class="text-xs font-medium text-gray-500">
+                      {{
+                        splitPartLabel(index + 1, form.splits.length) || `Part ${index + 1}`
+                      }}
+                    </ListCell>
+                    <ListCell>
+                      <FormControl v-model="item.due_date" type="date" class="w-full" />
+                    </ListCell>
+                    <ListCell class="justify-end text-sm tabular-nums text-gray-900">
+                      {{ formatINR(item.amount) }}
+                    </ListCell>
+                    <ListCell>
+                      <FormControl
+                        v-model="item.status"
+                        type="select"
+                        :options="splitLineStatusOptions"
+                        class="w-full min-w-[6.5rem]"
+                      />
+                    </ListCell>
+                    <ListCell
+                      v-if="form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff'"
+                      class="justify-end"
+                    >
+                      <FormControl
+                        v-if="item.status !== 'Paid'"
+                        v-model="item.probability"
+                        type="number"
+                        :min="0"
+                        :max="100"
+                        class="w-full max-w-[5.5rem]"
+                      />
+                      <span v-else class="text-xs text-gray-400">—</span>
+                    </ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
               <p class="text-xs text-gray-500">
-                Amounts and due dates are set by the split schedule. Use Re-split to remap them.
+                Amounts are set by the split schedule. Use Re-split to remap amounts. Change due
+                date or status per row here — Paid by mistake can be set back to Planned.
               </p>
             </div>
             <FormControl v-model="form.notes" type="textarea" label="Notes" />
@@ -553,7 +581,7 @@
               v-model="form.due_date"
               type="date"
               :label="form.is_recurring ? 'Next due' : 'Due date'"
-              :disabled="!!form.parent_payment"
+              :disabled="!!form.parent_payment || form.has_splits"
             />
             <p
               v-if="form.parent_payment"
@@ -562,16 +590,29 @@
               Due date follows the parent plan row. Change the parent’s due date to update this
               group.
             </p>
+            <p
+              v-else-if="form.has_splits"
+              class="rounded-md border border-gray-100 bg-gray-50 px-3 py-2 text-xs text-gray-600"
+            >
+              Due dates and amounts live on each installment. Edit a maturity with its pencil, or
+              use Re-split to remap the ladder.
+            </p>
             <CurrencyControl
               v-model="form.amount"
               :label="
                 form.is_recurring
                   ? `Amount each ${frequencyUnit(form.frequency)}`
-                  : 'Amount'
+                  : form.has_splits
+                    ? 'Total (planned)'
+                    : 'Amount'
               "
+              :disabled="form.has_splits"
             />
             <FormControl
-              v-if="form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff'"
+              v-if="
+                !form.has_splits &&
+                (form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff')
+              "
               v-model="form.probability"
               type="number"
               label="Probability (%)"
@@ -606,7 +647,10 @@
               label="Repeat until (optional)"
             />
             <p
-              v-if="form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff'"
+              v-if="
+                !form.has_splits &&
+                (form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff')
+              "
               class="rounded-md border border-emerald-100 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
             >
               Incoming — shown on Cash position separately. Does not change free cash today
@@ -628,8 +672,13 @@
       </template>
       <template #actions>
         <Button
-          v-if="form.edit_mode === 'split_line' || form.edit_mode === 'split_schedule'"
+          v-if="
+            form.edit_mode === 'split_line' ||
+            form.edit_mode === 'split_schedule' ||
+            form.has_splits
+          "
           variant="outline"
+          :loading="splitOpening"
           @click="openResplitFromEdit"
         >
           Re-split…
@@ -668,7 +717,10 @@
       </template>
     </Dialog>
 
-    <Dialog v-model="showSplit" :options="{ title: 'Split payment' }">
+    <Dialog
+      v-model="showSplit"
+      :options="{ title: splitForm.resplit ? 'Re-split payment' : 'Split payment' }"
+    >
       <template #body-content>
         <div class="space-y-3">
           <div class="rounded-md border border-gray-100 bg-gray-50 px-3 py-2 text-sm">
@@ -680,61 +732,111 @@
           </div>
 
           <p v-if="splitForm.resplit" class="text-xs text-amber-800">
-            Remapping an existing split ({{ splitForm.familySize }} rows). Saving replaces them
-            with the ladder below. Use 1 row to merge back into a single commitment.
+            Remapping an existing split ({{ splitForm.familySize }} rows). Row amounts stay as
+            saved until you edit them; Save is enabled when they add up to the total above.
+            Leave one row to merge back into a single commitment.
           </p>
 
-          <div class="grid grid-cols-2 gap-3">
-            <FormControl
-              v-model="splitForm.count"
-              type="number"
-              label="Number of rows"
-              :min="1"
-              :max="24"
-              @update:model-value="onSplitCountChange"
-            />
-            <FormControl
-              v-model="splitForm.mode"
-              type="select"
-              label="Split type"
-              :options="splitModeOptions"
-              :disabled="Number(splitForm.count) <= 1"
-              @update:model-value="onSplitModeChange"
-            />
-          </div>
+          <FormControl
+            v-model="splitForm.mode"
+            type="select"
+            label="Prefill"
+            :options="splitModeOptions"
+            @update:model-value="onSplitModeChange"
+          />
 
           <p class="text-xs text-gray-500">
-            <template v-if="Number(splitForm.count) <= 1">
-              Merge into one row for the full {{ formatINR(splitForm.amount) }} total
+            <template v-if="splitForm.rows.length <= 1">
+              One row merges into a single commitment for
+              {{ formatINR(splitForm.amount) }}
               <template v-if="splitForm.basisSource === 'books'"> (from books)</template>.
+              Use Add Row to split further.
             </template>
             <template v-else-if="splitForm.mode === 'equal'">
-              Equal amounts; last row takes any rounding remainder so the total stays exact.
+              Equal amounts across rows; last row takes any rounding remainder.
             </template>
             <template v-else-if="splitForm.mode === 'schedule'">
-              Prefills from the books Payment Schedule. Last row stays the balance of the total.
+              Prefills from the books Payment Schedule. Last row is the remaining balance.
+            </template>
+            <template v-else-if="splitForm.mode === 'family'">
+              Current split ladder (amounts unchanged). Edit dates/amounts so the sum matches
+              the total above, or Add / Delete rows.
             </template>
             <template v-else>
-              Enter amounts on the first rows; the last row is always the remaining balance.
+              Enter amounts on each row; the last row is always the remaining balance.
             </template>
           </p>
 
-          <div class="max-h-[min(50vh,22rem)] space-y-2 overflow-y-auto pr-0.5">
-            <div
-              v-for="(line, idx) in splitForm.rows"
-              :key="idx"
-              class="grid grid-cols-[auto_1fr_1fr] items-end gap-2 rounded-md border border-gray-200 px-2.5 py-2"
-            >
-              <div class="pb-2 text-xs font-semibold tabular-nums text-gray-400">
-                {{ idx + 1 }}
-              </div>
-              <FormControl v-model="line.due_date" type="date" label="Due" />
-              <CurrencyControl
-                :model-value="line.amount"
-                :label="idx === splitForm.rows.length - 1 ? 'Balance' : 'Amount'"
-                :disabled="idx === splitForm.rows.length - 1 || splitForm.mode === 'equal'"
-                @update:model-value="onSplitAmountInput(idx, $event)"
-              />
+          <div class="overflow-hidden rounded-md border border-gray-200">
+            <div class="max-h-[min(50vh,22rem)] overflow-y-auto">
+              <List
+                class="list-row-px-3"
+                :columns="['minmax(7rem,1fr)', 'minmax(0,1fr)', '7rem', '2.5rem']"
+              >
+                <ListHeader>
+                  <ListHeaderCell>Due</ListHeaderCell>
+                  <ListHeaderCell>
+                    {{
+                      splitForm.mode === 'equal' || splitForm.mode === 'family'
+                        ? 'Amount'
+                        : 'Amount / balance'
+                    }}
+                  </ListHeaderCell>
+                  <ListHeaderCell>Status</ListHeaderCell>
+                  <ListHeaderCell />
+                </ListHeader>
+                <ListRows
+                  :items="splitForm.rows"
+                  row-key="_key"
+                  v-slot="{ item, index, value }"
+                >
+                  <ListRow :value="value" class="py-2.5">
+                    <ListCell>
+                      <FormControl v-model="item.due_date" type="date" />
+                    </ListCell>
+                    <ListCell>
+                      <CurrencyControl
+                        :model-value="item.amount"
+                        label=""
+                        :disabled="
+                          splitForm.mode === 'equal' ||
+                          (splitForm.mode !== 'family' &&
+                            index === splitForm.rows.length - 1)
+                        "
+                        @update:model-value="onSplitAmountInput(index, $event)"
+                      />
+                    </ListCell>
+                    <ListCell>
+                      <FormControl
+                        v-model="item.status"
+                        type="select"
+                        :options="splitLineStatusOptions"
+                        class="w-full min-w-[6.5rem]"
+                      />
+                    </ListCell>
+                    <ListCell class="justify-end">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon="lucide-trash-2"
+                        :disabled="splitForm.rows.length <= 1"
+                        title="Delete row"
+                        @click="removeSplitRow(index)"
+                      />
+                    </ListCell>
+                  </ListRow>
+                </ListRows>
+              </List>
+            </div>
+            <div class="border-t border-gray-100 px-2 py-1.5">
+              <Button
+                variant="ghost"
+                size="sm"
+                icon="lucide-plus"
+                @click="addSplitRow"
+              >
+                Add Row
+              </Button>
             </div>
           </div>
 
@@ -746,7 +848,8 @@
               Earlier amounts exceed the total — reduce them so the last balance is ≥ 0.
             </template>
             <template v-else>
-              Amounts must add up to {{ formatINR(splitForm.amount) }}.
+              Ladder is {{ formatINR(splitSum) }}; adjust rows so they add up to
+              {{ formatINR(splitForm.amount) }} before saving.
             </template>
           </p>
         </div>
@@ -858,6 +961,14 @@ import { computed, nextTick, onActivated, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
 import { Button, call } from 'frappe-ui'
+import {
+  List,
+  ListCell,
+  ListHeader,
+  ListHeaderCell,
+  ListRow,
+  ListRows,
+} from 'frappe-ui/list'
 import { toast } from '@/utils/toast'
 import CommitmentRow from '@/components/CommitmentRow.vue'
 import CurrencyControl from '@/components/CurrencyControl.vue'
@@ -905,6 +1016,8 @@ const syncing = ref(false)
 const refreshing = ref(null)
 const freezing = ref(null)
 const splitting = ref(false)
+/** True while preview_split is in flight before / while opening the dialog. */
+const splitOpening = ref(false)
 const splitForm = reactive({
   name: '',
   title: '',
@@ -922,6 +1035,11 @@ const splitForm = reactive({
   familyRows: [],
   rows: [],
 })
+let splitRowKeySeq = 0
+function newSplitRowKey() {
+  splitRowKeySeq += 1
+  return `split-row-${splitRowKeySeq}`
+}
 const splitModeOptions = computed(() => {
   const opts = [
     { label: 'Equal amounts', value: 'equal' },
@@ -1001,6 +1119,11 @@ const statusOptions = ['Planned', 'Paid', 'Cancelled', 'Ignored'].map((s) => ({
   label: s,
   value: s,
 }))
+/** Installment / schedule line status only — not Cancelled / Ignored. */
+const splitLineStatusOptions = ['Planned', 'Paid'].map((s) => ({
+  label: s,
+  value: s,
+}))
 
 const categoryValues = computed(() => DEFAULT_CATEGORY_LABELS)
 
@@ -1045,11 +1168,20 @@ const splitScheduleTotal = computed(() =>
     .reduce((sum, s) => sum + (Number(s.amount) || 0), 0),
 )
 
-function onCategoryChange(value) {
-  const next = value || form.category
-  // Keep title in sync until the user types a custom name
+/** frappe-ui/list table tracks for the split schedule editor. */
+const splitScheduleColumns = computed(() => {
+  const cols = ['3.75rem', 'minmax(7.5rem,1.1fr)', '7rem', '7.25rem']
+  if (form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff') {
+    cols.push('5.75rem')
+  }
+  return cols
+})
+
+function onCategoryChange(value, label) {
+  const titleHint = label || value || form.category
+  // Keep title in sync until the user types a custom name (use label, not Link name)
   if (!form.title || categoryValues.value.includes(form.title)) {
-    form.title = next
+    form.title = titleHint
   }
 }
 
@@ -1304,7 +1436,7 @@ function editSplitLine(child, parentRow) {
   Object.assign(form, empty(), {
     name: child.parent_payment || parent?.name,
     title: child.title || parent?.title || '',
-    category: parent?.category || child.category || 'Other',
+    category: parent?.category_id || child?.category_id || parent?.category || child.category || 'Other',
     due_date: child.due_date,
     amount: Number(child.amount) || 0,
     cash_effect: effect,
@@ -1346,12 +1478,13 @@ function edit(row) {
     return
   }
   const effect = row.cash_effect === 'Setoff' ? 'Inflow' : row.cash_effect || 'Outflow'
-  const splits = scheduleLinesFromRow(row)
-  const hasSplits = Boolean(row._has_splits && splits.length)
+  // Full schedule from cache (Active tab omits Paid kids on the list row).
+  const splits = scheduleLinesFromRow(findPlanRow(row.name) || row)
+  const hasSplits = Boolean((row._has_splits || splits.length) && splits.length)
   Object.assign(form, empty(), {
     name: row.name,
     title: row.title,
-    category: row.category,
+    category: row.category_id || row.category,
     due_date: row.due_date,
     amount: row.period_amount != null ? row.period_amount : row.amount,
     cash_effect: effect,
@@ -1366,7 +1499,9 @@ function edit(row) {
     is_recurring: !!row.is_recurring,
     frequency: row.frequency || 'Monthly',
     recurrence_end: row.recurrence_end || '',
-    edit_mode: hasSplits ? 'split_schedule' : 'payment',
+    // Parent pencil: header fields only — installment due/status/prob via child pencil;
+    // remapping amounts via Split / Re-split. Do not open the schedule table editor.
+    edit_mode: 'payment',
     has_splits: hasSplits,
     split_name: '',
     splits,
@@ -1376,18 +1511,25 @@ function edit(row) {
 
 function openResplitFromEdit() {
   const name = form.name
+  const splitsSnapshot = (form.splits || []).map((s) => ({
+    ...s,
+    _schedule: true,
+    split_name: s.split_name || s.name,
+  }))
   closeEdit()
   const row =
     findPlanRow(name) ||
     ({
       name,
       title: form.title,
-      amount: form.has_splits ? splitScheduleTotal.value : form.amount,
+      amount: form.has_splits
+        ? splitsSnapshot.reduce((sum, s) => sum + (Number(s.amount) || 0), 0)
+        : form.amount,
       due_date: form.due_date,
       source_doctype: form.source_doctype,
-      _has_splits: form.has_splits,
-      _childCount: form.splits?.length || 0,
-      _children: form.splits,
+      _has_splits: form.has_splits || splitsSnapshot.length >= 1,
+      _childCount: splitsSnapshot.length,
+      _children: splitsSnapshot,
     })
   openSplit(row)
 }
@@ -1646,22 +1788,33 @@ function splitBaseTitle() {
   return stripSplitIndexSuffix(splitForm.title) || splitForm.title || ''
 }
 
-function buildEqualSplitRows(count, baseDue) {
-  const n = Math.max(1, Math.min(24, Number(count) || 1))
+function buildEqualSplitRows(count, baseDue, priorRows = null) {
+  const n = Math.max(1, Number(count) || 1)
   const total = Number(splitForm.amount) || 0
   const title = splitBaseTitle()
   const due = baseDue || todayStr()
+  const prev = priorRows || []
   if (n === 1) {
-    splitForm.rows = [{ title, due_date: due, amount: roundMoney(total) }]
+    splitForm.rows = [
+      {
+        _key: prev[0]?._key || newSplitRowKey(),
+        title,
+        due_date: due,
+        amount: roundMoney(total),
+        status: prev[0]?.status || 'Planned',
+      },
+    ]
     return
   }
   const share = roundMoney(total / n)
   const rows = []
   for (let i = 0; i < n; i++) {
     rows.push({
+      _key: prev[i]?._key || newSplitRowKey(),
       title,
       due_date: due,
       amount: i < n - 1 ? share : 0,
+      status: prev[i]?.status || 'Planned',
     })
   }
   splitForm.rows = rows
@@ -1669,15 +1822,17 @@ function buildEqualSplitRows(count, baseDue) {
 }
 
 function buildManualSplitRows(count, keepDates = true) {
-  const n = Math.max(1, Math.min(24, Number(count) || 1))
+  const n = Math.max(1, Number(count) || 1)
   const prev = splitForm.rows || []
   const title = splitBaseTitle()
   if (n === 1) {
     splitForm.rows = [
       {
+        _key: prev[0]?._key || newSplitRowKey(),
         title,
         due_date: (keepDates && prev[0]?.due_date) || todayStr(),
         amount: roundMoney(splitForm.amount),
+        status: prev[0]?.status || 'Planned',
       },
     ]
     return
@@ -1686,9 +1841,11 @@ function buildManualSplitRows(count, keepDates = true) {
   for (let i = 0; i < n; i++) {
     const prior = prev[i]
     rows.push({
+      _key: prior?._key || newSplitRowKey(),
       title: stripSplitIndexSuffix(prior?.title) || title,
       due_date: keepDates && prior?.due_date ? prior.due_date : todayStr(),
       amount: i < n - 1 ? Number(prior?.amount) || 0 : 0,
+      status: prior?.status || 'Planned',
     })
   }
   splitForm.rows = rows
@@ -1702,11 +1859,14 @@ function buildScheduleSplitRows() {
     return
   }
   const title = splitBaseTitle()
+  const prev = splitForm.rows || []
   splitForm.count = sched.length
   splitForm.rows = sched.map((r, i) => ({
+    _key: prev[i]?._key || newSplitRowKey(),
     title: stripSplitIndexSuffix(r.title) || title,
     due_date: r.due_date || todayStr(),
     amount: i < sched.length - 1 ? Number(r.amount) || 0 : 0,
+    status: r.status || prev[i]?.status || 'Planned',
   }))
   applySplitLastBalance()
 }
@@ -1718,45 +1878,98 @@ function buildFamilySplitRows() {
     return
   }
   const title = splitBaseTitle()
+  const prev = splitForm.rows || []
   splitForm.count = fam.length
+  // Preserve every stored amount — do not dump basis drift onto the last row.
   splitForm.rows = fam.map((r, i) => ({
+    _key: prev[i]?._key || newSplitRowKey(),
     title: stripSplitIndexSuffix(r.title) || title,
     due_date: r.due_date || todayStr(),
-    amount: i < fam.length - 1 ? Number(r.amount) || 0 : 0,
+    amount: Number(r.amount) || 0,
+    status: r.status || prev[i]?.status || 'Planned',
   }))
-  applySplitLastBalance()
+  syncSplitCount()
+}
+
+function syncSplitCount() {
+  splitForm.count = Math.max(1, (splitForm.rows || []).length)
+}
+
+function rebuildEqualKeepingDates() {
+  const prev = (splitForm.rows || []).slice()
+  const dues = prev.map((r) => r.due_date || todayStr())
+  const n = Math.max(1, dues.length)
+  buildEqualSplitRows(n, dues[0], prev)
+  const statuses = prev.map((r) => r.status || 'Planned')
+  splitForm.rows.forEach((r, i) => {
+    if (dues[i]) r.due_date = dues[i]
+    if (statuses[i]) r.status = statuses[i]
+  })
+  syncSplitCount()
 }
 
 function rebuildSplitRows() {
+  // Prefer family / schedule snapshots over current rows — rows may still be
+  // empty when seeding Re-split, and syncSplitCount() would collapse to 1.
+  if (splitForm.mode === 'family' && (splitForm.familyRows || []).length >= 1) {
+    buildFamilySplitRows()
+    return
+  }
+  if (splitForm.mode === 'schedule' && (splitForm.scheduleRows || []).length >= 2) {
+    buildScheduleSplitRows()
+    return
+  }
+  if (Number(splitForm.count) > 1 && !(splitForm.rows || []).length) {
+    // count was set from preview / seed before rows exist
+  } else {
+    syncSplitCount()
+  }
   if (Number(splitForm.count) <= 1) {
     buildEqualSplitRows(1, splitForm.rows?.[0]?.due_date || todayStr())
     return
   }
-  if (splitForm.mode === 'family') {
-    buildFamilySplitRows()
-  } else if (splitForm.mode === 'schedule') {
-    buildScheduleSplitRows()
-  } else if (splitForm.mode === 'equal') {
-    const due = splitForm.rows?.[0]?.due_date || todayStr()
-    buildEqualSplitRows(splitForm.count, due)
+  if (splitForm.mode === 'equal') {
+    rebuildEqualKeepingDates()
   } else {
     buildManualSplitRows(splitForm.count)
   }
 }
 
-function onSplitCountChange(raw) {
-  let n = parseInt(raw, 10)
-  if (Number.isNaN(n)) n = 2
-  n = Math.max(1, Math.min(24, n))
-  splitForm.count = n
-  if (n === 1) {
-    rebuildSplitRows()
-    return
-  }
+function leavePrefillModeIfNeeded() {
   if (splitForm.mode === 'schedule' || splitForm.mode === 'family') {
     splitForm.mode = 'manual'
   }
-  rebuildSplitRows()
+}
+
+function addSplitRow() {
+  leavePrefillModeIfNeeded()
+  const title = splitBaseTitle()
+  const last = splitForm.rows[splitForm.rows.length - 1]
+  splitForm.rows.push({
+    _key: newSplitRowKey(),
+    title,
+    due_date: last?.due_date || todayStr(),
+    amount: 0,
+    status: 'Planned',
+  })
+  syncSplitCount()
+  if (splitForm.mode === 'equal') {
+    rebuildEqualKeepingDates()
+  } else {
+    applySplitLastBalance()
+  }
+}
+
+function removeSplitRow(idx) {
+  if ((splitForm.rows || []).length <= 1) return
+  leavePrefillModeIfNeeded()
+  splitForm.rows.splice(idx, 1)
+  syncSplitCount()
+  if (splitForm.mode === 'equal') {
+    rebuildEqualKeepingDates()
+  } else {
+    applySplitLastBalance()
+  }
 }
 
 function onSplitModeChange() {
@@ -1764,12 +1977,61 @@ function onSplitModeChange() {
 }
 
 function onSplitAmountInput(idx, value) {
+  const next = value == null || value === '' ? 0 : Number(value)
+  // Current-split (family): every row is free-edit; save requires sum == new total.
+  if (splitForm.mode === 'family') {
+    if (!splitForm.rows[idx]) return
+    splitForm.rows[idx].amount = next
+    return
+  }
   if (idx >= splitForm.rows.length - 1) return
-  splitForm.rows[idx].amount = value == null || value === '' ? 0 : Number(value)
+  if (splitForm.mode === 'equal') {
+    splitForm.mode = 'manual'
+  }
+  splitForm.rows[idx].amount = next
   applySplitLastBalance()
 }
 
+/**
+ * Full GL schedule for Re-split seeding.
+ * Prefer the unfiltered cache row — Active/Overdue list views strip Paid kids,
+ * which would make Paid installments appear only after preview returns.
+ */
+function localSplitSeed(row) {
+  const raw = (row?.name && findPlanRow(row.name)) || row
+  const scheduled = scheduleLinesFromRow(raw)
+  if (scheduled.length) return scheduled
+  const kids = raw?._children || []
+  if (!(raw?._has_splits && kids.length)) return []
+  return kids.map((c) => ({
+    name: c.split_name || c.name,
+    split_name: c.split_name || c.name,
+    title: c.title || raw.title,
+    due_date: c.due_date,
+    amount: Number(c.amount) || 0,
+    status: c.status || 'Planned',
+  }))
+}
+
+function applyFamilySeed(lines) {
+  const base = splitBaseTitle()
+  splitForm.familyRows = lines.map((r) => ({
+    title: stripSplitIndexSuffix(r.title) || base,
+    due_date: r.due_date || todayStr(),
+    amount: Number(r.amount) || 0,
+    status: r.status === 'Paid' ? 'Paid' : 'Planned',
+  }))
+  splitForm.resplit = true
+  splitForm.familySize = Math.max(1, lines.length)
+  splitForm.previewSource = 'existing_split'
+  splitForm.mode = lines.length >= 2 ? 'family' : 'equal'
+  splitForm.count = Math.max(1, lines.length)
+  rebuildSplitRows()
+}
+
 async function openSplit(row) {
+  if (!row?.name || splitOpening.value) return
+  splitOpening.value = true
   splitForm.name = row.name
   splitForm.title = stripSplitIndexSuffix(row.title) || row.title || row.name
   // Nest roots: stored/signed group net (outflows − inflows), not root grain alone
@@ -1783,7 +2045,9 @@ async function openSplit(row) {
   if (row._childCount && Number.isFinite(groupNet) && groupNet > 0.01) {
     splitForm.amount = roundMoney(groupNet)
   } else {
-    splitForm.amount = Number(row.amount) || 0
+    const localAmt = localSplitSeed(row).reduce((s, r) => s + (Number(r.amount) || 0), 0)
+    splitForm.amount =
+      localAmt > 0.01 ? roundMoney(localAmt) : Number(row.amount) || 0
   }
   splitForm.sourceDoctype = row.source_doctype || ''
   splitForm.previewSource = 'current'
@@ -1794,16 +2058,26 @@ async function openSplit(row) {
   splitForm.familyRows = []
   splitForm.mode = 'equal'
   splitForm.count = 2
-  buildEqualSplitRows(2, row.due_date || todayStr())
-  showSplit.value = true
+  splitForm.rows = []
+
+  // Re-split: show the full ladder (incl. Paid) immediately from cache.
+  const local = localSplitSeed(row)
+  const seededLocally = local.length >= 1
+  if (seededLocally) {
+    applyFamilySeed(local)
+    showSplit.value = true
+  }
+
   try {
     const res = await call('lyqd.api.spa.preview_split_upcoming_payment', {
       name: row.name,
     })
+    // Stale response if user opened another row meanwhile
+    if (splitForm.name !== row.name) return
     if (res?.amount != null) splitForm.amount = Number(res.amount) || splitForm.amount
     splitForm.basisSource = res?.basis_source || splitForm.basisSource
-    splitForm.resplit = !!res?.resplit
-    splitForm.familySize = res?.family_size || 1
+    splitForm.resplit = !!res?.resplit || seededLocally
+    splitForm.familySize = res?.family_size || Math.max(1, (res?.rows || []).length || local.length || 1)
     if (res?.title) {
       splitForm.title = stripSplitIndexSuffix(res.title) || splitForm.title
     }
@@ -1813,9 +2087,11 @@ async function openSplit(row) {
         title: stripSplitIndexSuffix(r.title) || base,
         due_date: r.due_date || todayStr(),
         amount: Number(r.amount) || 0,
+        status: r.status === 'Paid' ? 'Paid' : 'Planned',
       }))
     }
-    if (res?.preview_source === 'payment_schedule' && res?.rows?.length >= 2) {
+    if (res?.preview_source === 'payment_schedule' && res?.rows?.length >= 2 && !seededLocally) {
+      // First-time split from books schedule only — don't replace an existing ladder.
       splitForm.scheduleRows = splitForm.familyRows.slice()
       splitForm.previewSource = 'payment_schedule'
       splitForm.mode = 'schedule'
@@ -1824,12 +2100,38 @@ async function openSplit(row) {
       splitForm.previewSource = 'existing_split'
       splitForm.mode = (res.rows || []).length >= 2 ? 'family' : 'equal'
       splitForm.count = Math.max(1, (res.rows || []).length)
-      rebuildSplitRows()
-    } else {
-      buildEqualSplitRows(splitForm.count, row.due_date || todayStr())
+      // Same ladder already on screen — only rebuild when preview adds/changes rows
+      // (e.g. Paid lines missing from a stale cache), not on every open.
+      const previewLen = (res.rows || []).length
+      const shownLen = (splitForm.rows || []).length
+      if (!seededLocally || previewLen !== shownLen) {
+        rebuildSplitRows()
+      } else {
+        // Soft-merge status/due/amount — keep stored amounts (no auto rebalance)
+        const next = splitForm.familyRows || []
+        splitForm.rows.forEach((r, i) => {
+          const p = next[i]
+          if (!p) return
+          r.due_date = p.due_date || r.due_date
+          r.amount = Number(p.amount) || r.amount
+          r.status = p.status === 'Paid' ? 'Paid' : 'Planned'
+          if (p.title) r.title = p.title
+        })
+      }
+    } else if (!splitForm.rows.length) {
+      splitForm.mode = 'equal'
+      splitForm.count = 2
+      buildEqualSplitRows(2, row.due_date || todayStr())
     }
   } catch {
-    buildEqualSplitRows(2, row.due_date || todayStr())
+    if (!splitForm.rows.length) {
+      buildEqualSplitRows(2, row.due_date || todayStr())
+    }
+  } finally {
+    if (splitForm.name === row.name) {
+      showSplit.value = true
+    }
+    splitOpening.value = false
   }
 }
 
@@ -1849,6 +2151,7 @@ async function confirmSplit() {
         title: stripSplitIndexSuffix(r.title) || baseTitle,
         due_date: r.due_date,
         amount: r.amount,
+        status: r.status === 'Paid' ? 'Paid' : 'Planned',
       })),
     })
     toast.success(
@@ -2113,7 +2416,7 @@ function openAccept(item) {
     source_row: item.source_row || '',
     account: item.account || '',
     title: item.title || '',
-    category: item.category || 'Other',
+    category: item.category_id || item.category || 'Other',
     due_date: item.due_date || todayStr(),
     amount: item.amount || 0,
     cash_effect: effect,
@@ -2210,6 +2513,7 @@ async function save() {
         ? [
             {
               name: form.split_name,
+              due_date: form.due_date || undefined,
               probability: Number(form.probability ?? 100),
               status: form.status || 'Planned',
             },
@@ -2217,6 +2521,7 @@ async function save() {
         : isSplitEdit
           ? (form.splits || []).map((s) => ({
               name: s.name || s.split_name,
+              due_date: s.due_date || undefined,
               probability: Number(s.probability ?? 100),
               status: s.status || 'Planned',
             }))

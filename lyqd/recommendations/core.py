@@ -1066,17 +1066,24 @@ def _account_balance_rows(company: str, accounts: list[str], as_of: str) -> list
 		acc_name = frappe.db.get_value("Account", account, "account_name") or account
 		if root == "Asset":
 			signed = _net_asset_gl(company, account, as_of)
-			category = "Tax"
+			preferred_cat = "Other"
 		elif root == "Liability":
 			signed = _net_liability_gl(company, account, as_of)
-			category = "Tax"
+			preferred_cat = "Tax"
 		else:
 			# Expense / other — liability-style sign (credit − debit)
 			signed = _net_liability_gl(company, account, as_of)
-			category = "Other"
+			preferred_cat = "Other"
 		interp = interpret_account_gl_balance(root, signed, acc_name)
 		if interp["cleared"] or flt(interp["amount"]) <= 0.01:
 			continue
+		# Tax is outflow-oriented on most companies — don't suggest it for Inflow assets.
+		effect = interp["cash_effect"]
+		category = preferred_cat
+		if effect in ("Inflow", "Setoff") and preferred_cat == "Tax":
+			category = "Other"
+		elif effect == "Outflow" and root == "Liability":
+			category = "Tax"
 		out.append(
 			{
 				"grain": "account",
@@ -1087,7 +1094,7 @@ def _account_balance_rows(company: str, accounts: list[str], as_of: str) -> list
 				"category": category,
 				"due_date": None,
 				"amount": interp["amount"],
-				"cash_effect": interp["cash_effect"],
+				"cash_effect": effect,
 				"party_type": None,
 				"party": None,
 				"engine": "gl_balance",
@@ -1317,6 +1324,17 @@ def get_liability_recommendations(
 				item["parent_account"] = parent_map.get(acc) or None
 			else:
 				item["parent_account"] = None
+			# Map seed aliases (Vendor → Vendor Invoice) and drop direction-mismatched labels
+			try:
+				from lyqd.setup.payment_category import coerce_payment_category_label
+
+				item["category"] = coerce_payment_category_label(
+					company,
+					item.get("category") or "Other",
+					item.get("cash_effect"),
+				)
+			except Exception:
+				frappe.log_error(title="LYQD coerce recommendation category")
 			filtered.append(item)
 
 	filtered.sort(key=lambda x: (x.get("due_date") or "9999", -flt(x.get("amount"))))
@@ -1383,10 +1401,16 @@ def _resolve_recommendation_fields(
 	if cash_effect == "Setoff":
 		cash_effect = "Inflow"
 
+	from lyqd.setup.payment_category import coerce_payment_category_label
+
+	category = coerce_payment_category_label(
+		company, category or "Other", cash_effect
+	)
+
 	return {
 		"amount": flt(amount),
 		"title": (title or f"{source_doctype} {source_name}")[:140],
-		"category": category or "Other",
+		"category": category,
 		"due_date": due_date or today(),
 		"account": account,
 		"cash_effect": cash_effect,
@@ -2057,7 +2081,9 @@ def preview_split_upcoming_payment(name: str) -> dict[str, Any]:
 	rows: list[dict[str, Any]] = []
 	source = "current"
 
-	# GL schedule table on this doc (preferred)
+	# GL schedule table on this doc (preferred).
+	# Keep stored amounts as-is — do not scale to the new books/plan basis.
+	# SPA shows the target total; user remaps rows; save requires sum == basis.
 	if table_splits:
 		rows = [
 			{
@@ -2068,14 +2094,6 @@ def preview_split_upcoming_payment(name: str) -> dict[str, Any]:
 			}
 			for r in table_splits
 		]
-		fam_total = sum(flt(r["amount"]) for r in rows)
-		if basis > 0.01 and fam_total > 0.01 and abs(basis - fam_total) > 0.05:
-			factor = basis / fam_total
-			for r in rows:
-				r["amount"] = flt(r["amount"] * factor, 2)
-			drift = flt(basis - sum(flt(r["amount"]) for r in rows), 2)
-			if rows and abs(drift) >= 0.01:
-				rows[-1]["amount"] = flt(rows[-1]["amount"] + drift, 2)
 		source = "existing_split"
 	# Legacy multi-doc GL split → offer as remap rows (will consolidate to table on save)
 	elif resplit and doc.source_doctype == "Account" and len(family) >= 1:
@@ -2088,14 +2106,6 @@ def preview_split_upcoming_payment(name: str) -> dict[str, Any]:
 			}
 			for r in family
 		]
-		fam_total = sum(flt(r["amount"]) for r in rows)
-		if basis > 0.01 and fam_total > 0.01 and abs(basis - fam_total) > 0.05:
-			factor = basis / fam_total
-			for r in rows:
-				r["amount"] = flt(r["amount"] * factor, 2)
-			drift = flt(basis - sum(flt(r["amount"]) for r in rows), 2)
-			if rows and abs(drift) >= 0.01:
-				rows[-1]["amount"] = flt(rows[-1]["amount"] + drift, 2)
 		source = "existing_split"
 	elif resplit and len(family) >= 1 and doc.source_doctype != "Account":
 		rows = [
@@ -2107,14 +2117,6 @@ def preview_split_upcoming_payment(name: str) -> dict[str, Any]:
 			}
 			for r in family
 		]
-		fam_total = sum(flt(r["amount"]) for r in rows)
-		if basis > 0.01 and fam_total > 0.01 and abs(basis - fam_total) > 0.05:
-			factor = basis / fam_total
-			for r in rows:
-				r["amount"] = flt(r["amount"] * factor, 2)
-			drift = flt(basis - sum(flt(r["amount"]) for r in rows), 2)
-			if rows and abs(drift) >= 0.01:
-				rows[-1]["amount"] = flt(rows[-1]["amount"] + drift, 2)
 		source = "existing_split"
 
 	if source != "existing_split" and doc.source_doctype in (

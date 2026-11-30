@@ -41,6 +41,15 @@ class LYQDUpcomingPayment(Document):
 		title: DF.Data
 	# end: auto-generated types
 
+	def _validate_links(self):
+		# Frappe runs Link checks before validate()/before_insert. Resolve SPA labels
+		# (e.g. "Rent") to Payment Category names first or insert fails with
+		# "Could not find Category: …".
+		if not self.cash_effect:
+			self.cash_effect = "Outflow"
+		self._resolve_category_link()
+		super()._validate_links()
+
 	def validate(self):
 		if self.amount is not None and self.amount < 0:
 			frappe.throw(frappe._("Amount cannot be negative"))
@@ -114,21 +123,26 @@ class LYQDUpcomingPayment(Document):
 
 		self._sync_from_splits()
 
-	def _validate_category(self):
+	def _resolve_category_link(self):
+		"""Map SPA/recommendation labels to LYQD Payment Category Link names."""
 		from lyqd.setup.payment_category import resolve_payment_category
 
 		if not self.company:
 			return
-		# Accept label or Link name from SPA / import / recommendations
 		self.category = resolve_payment_category(
 			self.company,
 			self.category or "Other",
 			self.cash_effect,
 		)
+
+	def _validate_category(self):
+		if not self.company:
+			return
+		self._resolve_category_link()
 		row = frappe.db.get_value(
 			"LYQD Payment Category",
 			self.category,
-			["company", "disabled", "allow_outflow", "allow_inflow"],
+			["company", "disabled", "allow_outflow", "allow_inflow", "category_name"],
 			as_dict=True,
 		)
 		if not row:
@@ -136,19 +150,18 @@ class LYQDUpcomingPayment(Document):
 		if row.company != self.company:
 			frappe.throw(frappe._("Category must belong to the same company as the payment."))
 		if int(row.disabled or 0):
-			frappe.throw(frappe._("Category {0} is disabled.").format(self.category))
+			frappe.throw(
+				frappe._("Category {0} is disabled.").format(row.category_name or self.category)
+			)
 		effect = self.cash_effect or "Outflow"
+		label = row.category_name or self.category
 		if effect == "Outflow" and not int(row.allow_outflow or 0):
 			frappe.throw(
-				frappe._("Category {0} is not allowed for Outflow payments.").format(
-					self.category
-				)
+				frappe._("Category {0} is not allowed for Outflow payments.").format(label)
 			)
 		if effect in ("Inflow", "Setoff") and not int(row.allow_inflow or 0):
 			frappe.throw(
-				frappe._("Category {0} is not allowed for Inflow payments.").format(
-					self.category
-				)
+				frappe._("Category {0} is not allowed for Inflow payments.").format(label)
 			)
 
 	def _sync_from_splits(self):

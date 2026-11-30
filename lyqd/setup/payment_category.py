@@ -94,6 +94,88 @@ def labelize_category_fields(rows: list[dict] | None, field: str = "category") -
 			r["category_id"] = cat
 
 
+def find_payment_category(company: str, category: str | None) -> str | None:
+	"""Lookup Payment Category docname by Link name, label, or expected autoname."""
+	company = (company or "").strip()
+	raw = (category or "").strip()
+	if not company or not raw:
+		return None
+	if not frappe.db.exists("DocType", "LYQD Payment Category"):
+		return None
+
+	if frappe.db.exists("LYQD Payment Category", raw):
+		row_company = frappe.db.get_value("LYQD Payment Category", raw, "company")
+		if row_company == company:
+			return raw
+
+	found = frappe.db.sql(
+		"""
+		select name from `tabLYQD Payment Category`
+		where company = %s and lower(category_name) = %s
+		limit 1
+		""",
+		(company, raw.lower()),
+	)
+	if found:
+		return found[0][0]
+
+	expected = category_docname(company, raw)
+	if frappe.db.exists("LYQD Payment Category", expected):
+		return expected
+	return None
+
+
+def _category_allows_effect(row, cash_effect: str | None) -> bool:
+	effect = cash_effect or "Outflow"
+	if int(getattr(row, "disabled", None) or row.get("disabled") or 0):
+		return False
+	if effect == "Outflow":
+		return bool(int(getattr(row, "allow_outflow", None) or row.get("allow_outflow") or 0))
+	if effect in ("Inflow", "Setoff"):
+		return bool(int(getattr(row, "allow_inflow", None) or row.get("allow_inflow") or 0))
+	return True
+
+
+def coerce_payment_category_label(
+	company: str,
+	preferred: str | None,
+	cash_effect: str | None = None,
+) -> str:
+	"""
+	Return a display label that exists for the company and is allowed for cash_effect.
+
+	Maps seed aliases (e.g. recommendation ``Vendor`` → company ``Vendor Invoice`` via
+	autoname) and falls back to Other / first allowed category so accept never offers
+	a direction-mismatched label.
+	"""
+	company = (company or "").strip()
+	effect = "Inflow" if cash_effect == "Setoff" else (cash_effect or "Outflow")
+	if not company:
+		return (preferred or "Other").strip() or "Other"
+
+	ensure_default_payment_categories(company)
+
+	for cand in ((preferred or "").strip(), "Other"):
+		if not cand:
+			continue
+		name = find_payment_category(company, cand)
+		if not name:
+			continue
+		row = frappe.db.get_value(
+			"LYQD Payment Category",
+			name,
+			["category_name", "disabled", "allow_outflow", "allow_inflow"],
+			as_dict=True,
+		)
+		if row and _category_allows_effect(row, effect):
+			return row.category_name or cand
+
+	rows = list_payment_categories(company, effect)
+	if rows:
+		return rows[0].get("category_name") or "Other"
+	return "Other"
+
+
 def resolve_payment_category(
 	company: str,
 	category: str | None,
@@ -114,28 +196,9 @@ def resolve_payment_category(
 
 	ensure_default_payment_categories(company)
 
-	# Already a valid Link for this company
-	if frappe.db.exists("LYQD Payment Category", raw):
-		row_company = frappe.db.get_value("LYQD Payment Category", raw, "company")
-		if row_company == company:
-			return raw
-
-	# Label match (case-insensitive)
-	found = frappe.db.sql(
-		"""
-		select name from `tabLYQD Payment Category`
-		where company = %s and lower(category_name) = %s
-		limit 1
-		""",
-		(company, raw.lower()),
-	)
+	found = find_payment_category(company, raw)
 	if found:
-		return found[0][0]
-
-	# Expected autoname
-	expected = category_docname(company, raw)
-	if frappe.db.exists("LYQD Payment Category", expected):
-		return expected
+		return found
 
 	if not create_if_missing:
 		frappe.throw(

@@ -377,16 +377,19 @@
         <div class="space-y-3">
           <template v-if="form.edit_mode === 'split_line'">
             <p class="text-sm text-gray-600">{{ form.title }}</p>
+            <FormControl v-model="form.due_date" type="date" label="Due date" />
             <div class="rounded-md border border-gray-100 bg-gray-50 px-3 py-2 text-sm">
               <div class="flex justify-between gap-3">
-                <span class="text-gray-500">Due</span>
-                <span class="font-medium tabular-nums">{{ form.due_date || '—' }}</span>
-              </div>
-              <div class="mt-1 flex justify-between gap-3">
                 <span class="text-gray-500">Amount</span>
                 <span class="font-medium tabular-nums">{{ formatINR(form.amount) }}</span>
               </div>
             </div>
+            <FormControl
+              v-model="form.status"
+              type="select"
+              label="Status"
+              :options="splitLineStatusOptions"
+            />
             <FormControl
               v-if="form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff'"
               v-model="form.probability"
@@ -396,7 +399,8 @@
               :max="100"
             />
             <p class="text-xs text-gray-500">
-              Amount and due date come from the split schedule. Open Plan to re-split.
+              Amount is set by the split schedule. Open Plan → Re-split to remap amounts. Marked
+              Paid by mistake? Set Status back to Planned.
             </p>
           </template>
           <template v-else-if="form.edit_mode === 'split_schedule'">
@@ -407,36 +411,65 @@
                 <span class="font-medium tabular-nums">{{ formatINR(form.amount) }}</span>
               </div>
             </div>
-            <ul class="divide-y divide-gray-100 overflow-hidden rounded-md border border-gray-200">
-              <li
-                v-for="(line, idx) in form.splits"
-                :key="line.name || idx"
-                class="space-y-2 bg-white px-3 py-2.5"
+            <List
+              class="overflow-hidden rounded-md border border-gray-200 list-row-px-3"
+              :columns="dashboardSplitColumns"
+            >
+              <ListHeader>
+                <ListHeaderCell>#</ListHeaderCell>
+                <ListHeaderCell>Due</ListHeaderCell>
+                <ListHeaderCell class="justify-end">Amount</ListHeaderCell>
+                <ListHeaderCell>Status</ListHeaderCell>
+                <ListHeaderCell
+                  v-if="form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff'"
+                  class="justify-end"
+                >
+                  Prob.
+                </ListHeaderCell>
+              </ListHeader>
+              <ListRows
+                :items="form.splits || []"
+                :row-key="(item, index) => item.name || String(index)"
+                v-slot="{ item, index, value }"
               >
-                <div class="text-sm font-medium text-gray-900">
-                  Due {{ line.due_date || '—' }} ·
-                  <span class="tabular-nums">{{ formatINR(line.amount) }}</span>
-                  <span
-                    v-if="line.status === 'Paid'"
-                    class="ml-1 text-[10px] font-medium text-gray-500"
-                    >Paid</span
+                <ListRow :value="value">
+                  <ListCell class="text-xs font-medium text-gray-500">
+                    {{ index + 1 }}
+                  </ListCell>
+                  <ListCell>
+                    <FormControl v-model="item.due_date" type="date" class="w-full" />
+                  </ListCell>
+                  <ListCell class="justify-end text-sm tabular-nums text-gray-900">
+                    {{ formatINR(item.amount) }}
+                  </ListCell>
+                  <ListCell>
+                    <FormControl
+                      v-model="item.status"
+                      type="select"
+                      :options="splitLineStatusOptions"
+                      class="w-full min-w-[6.5rem]"
+                    />
+                  </ListCell>
+                  <ListCell
+                    v-if="form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff'"
+                    class="justify-end"
                   >
-                </div>
-                <FormControl
-                  v-if="
-                    (form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff') &&
-                    line.status !== 'Paid'
-                  "
-                  v-model="line.probability"
-                  type="number"
-                  label="Probability (%)"
-                  :min="0"
-                  :max="100"
-                />
-              </li>
-            </ul>
+                    <FormControl
+                      v-if="item.status !== 'Paid'"
+                      v-model="item.probability"
+                      type="number"
+                      :min="0"
+                      :max="100"
+                      class="w-full max-w-[5.5rem]"
+                    />
+                    <span v-else class="text-xs text-gray-400">—</span>
+                  </ListCell>
+                </ListRow>
+              </ListRows>
+            </List>
             <p class="text-xs text-gray-500">
-              Amounts are set by the split schedule. Open Plan → Re-split to remap.
+              Amounts are set by the split schedule. Open Plan → Re-split to remap amounts. Change
+              due date or status per row here.
             </p>
             <FormControl v-model="form.notes" type="textarea" label="Notes" />
           </template>
@@ -536,6 +569,14 @@
 import { computed, onActivated, reactive, ref, watch } from 'vue'
 import { call } from 'frappe-ui'
 import { BarChart, DonutChart } from 'frappe-ui/charts'
+import {
+  List,
+  ListCell,
+  ListHeader,
+  ListHeaderCell,
+  ListRow,
+  ListRows,
+} from 'frappe-ui/list'
 import { toast } from '@/utils/toast'
 import CommitmentRow from '@/components/CommitmentRow.vue'
 import CurrencyControl from '@/components/CurrencyControl.vue'
@@ -589,6 +630,7 @@ const frequencyOptions = ['Daily', 'Weekly', 'Monthly', 'Quarterly'].map((f) => 
   value: f,
 }))
 const statusOptions = ['Planned', 'Paid', 'Cancelled'].map((s) => ({ label: s, value: s }))
+const splitLineStatusOptions = ['Planned', 'Paid'].map((s) => ({ label: s, value: s }))
 
 const categoryValues = computed(() => DEFAULT_CATEGORY_LABELS)
 
@@ -613,6 +655,15 @@ const emptyForm = () => ({
   splits: [],
 })
 const form = reactive(emptyForm())
+
+/** frappe-ui/list table tracks for the split schedule editor. */
+const dashboardSplitColumns = computed(() => {
+  const cols = ['3rem', 'minmax(7.5rem,1.1fr)', '7rem', '7.25rem']
+  if (form.cash_effect === 'Inflow' || form.cash_effect === 'Setoff') {
+    cols.push('5.75rem')
+  }
+  return cols
+})
 
 const d = computed(() => cache.getMis(company.current, horizon.value))
 const loading = computed(() => cache.misLoading && !d.value)
@@ -703,10 +754,11 @@ const expectedLiquidityInfo = computed(() => {
   return base
 })
 
-function onCategoryChange(value) {
-  const next = value || form.category
+function onCategoryChange(value, label) {
+  const titleHint = label || value || form.category
+  // Use display label for title sync — form.category holds the Link name
   if (!form.title || categoryValues.value.includes(form.title)) {
-    form.title = next
+    form.title = titleHint
   }
 }
 
@@ -954,7 +1006,7 @@ function openEdit(u) {
     Object.assign(form, emptyForm(), {
       name: u.parent_payment,
       title: u.title || '',
-      category: u.category || 'Other',
+      category: u.category_id || u.category || 'Other',
       cash_effect: u.cash_effect === 'Setoff' ? 'Inflow' : u.cash_effect || 'Outflow',
       probability: u.probability != null ? Number(u.probability) : 100,
       due_date: u.due_date,
@@ -990,7 +1042,7 @@ function openEdit(u) {
   Object.assign(form, emptyForm(), {
     name: u.name,
     title: u.title,
-    category: u.category || 'Other',
+    category: u.category_id || u.category || 'Other',
     cash_effect: u.cash_effect === 'Setoff' ? 'Inflow' : u.cash_effect || 'Outflow',
     probability: u.probability != null ? Number(u.probability) : 100,
     parent_payment: u.parent_payment || '',
@@ -1096,6 +1148,7 @@ async function savePayment() {
         ? [
             {
               name: form.split_name,
+              due_date: form.due_date || undefined,
               probability: Number(form.probability ?? 100),
               status: form.status || 'Planned',
             },
@@ -1103,6 +1156,7 @@ async function savePayment() {
         : form.edit_mode === 'split_schedule'
           ? (form.splits || []).map((s) => ({
               name: s.name,
+              due_date: s.due_date || undefined,
               probability: Number(s.probability ?? 100),
               status: s.status || 'Planned',
             }))

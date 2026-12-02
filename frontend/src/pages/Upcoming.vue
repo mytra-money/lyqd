@@ -2280,6 +2280,7 @@ async function refreshRow(row) {
       reconcile: 'Books vs plan differ — review the ladder',
       awaiting_books: 'Matches books (including Paid awaiting GL posting)',
       skipped: 'Skipped',
+      ignored: 'Still ignored — amount refreshed from books',
     }
     let lastAction = 'unchanged'
     let asOfUsed = null

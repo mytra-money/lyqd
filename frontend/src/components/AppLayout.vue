@@ -58,7 +58,9 @@
           aria-modal="true"
           aria-label="Navigation"
         >
-          <div class="flex items-center justify-between gap-2 border-b border-gray-200 p-2">
+          <div
+            class="flex items-center justify-between gap-2 border-b border-gray-200 p-2 pt-[max(0.5rem,env(safe-area-inset-top))]"
+          >
             <UserDropdown />
             <button
               type="button"
@@ -97,7 +99,11 @@
 
     <div class="flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
       <header
-        class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-gray-200 px-3 pt-[env(safe-area-inset-top)] md:gap-3 md:px-6"
+        class="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200 bg-white px-3 md:gap-3 md:px-6"
+        style="
+          padding-top: env(safe-area-inset-top, 0px);
+          min-height: calc(3rem + env(safe-area-inset-top, 0px));
+        "
       >
         <div class="flex shrink-0 items-center gap-1.5 md:hidden">
           <button

@@ -603,7 +603,12 @@ def _group_net_basis(doc, family: list[Any] | None = None) -> tuple[float, str]:
 
 
 def _split_basis_amount_single(doc, family: list[Any]) -> tuple[float, str]:
-	"""Amount for one voucher/account (no nest rollup)."""
+	"""Amount for one voucher/account (no nest rollup).
+
+	When live books resolve successfully, use that amount even if it is ₹0
+	(fully settled). Falling back to the plan ladder in that case made Adjust /
+	Re-split ignore a cleared invoice and keep remapping the old total.
+	"""
 	family_sum = sum(flt(r.amount) for r in family)
 	if doc.source_doctype == "Account" and doc.source_name:
 		try:
@@ -615,9 +620,7 @@ def _split_basis_amount_single(doc, family: list[Any]) -> tuple[float, str]:
 				as_of=None,
 			)
 			if live.get("ok") and not live.get("missing") and not live.get("cancelled"):
-				books = max(flt(live.get("amount")), 0.0)
-				if books > 0.01:
-					return books, "books"
+				return max(flt(live.get("amount")), 0.0), "books"
 		except Exception:
 			frappe.log_error(title="LYQD split basis books lookup")
 	if doc.source_doctype in ("Purchase Invoice", "Sales Invoice") and doc.source_name:
@@ -630,9 +633,7 @@ def _split_basis_amount_single(doc, family: list[Any]) -> tuple[float, str]:
 				as_of=None,
 			)
 			if live.get("ok") and not live.get("missing") and not live.get("cancelled"):
-				books = max(flt(live.get("amount")), 0.0)
-				if books > 0.01:
-					return books, "books"
+				return max(flt(live.get("amount")), 0.0), "books"
 		except Exception:
 			frappe.log_error(title="LYQD voucher split basis books lookup")
 	if family_sum > 0.01:
@@ -2731,6 +2732,20 @@ def sync_account_schedule_from_books(name: str, as_of: str | None = None) -> dic
 	covered = flt(plan_total + paid_on_plan, 2)
 	unexplained = flt(books_amount - covered, 2)
 
+	# Books fully settled (₹0): remaining Planned lines are done — mark Paid.
+	# Do not prompt Adjust split against the old ladder total.
+	marked_planned_paid = False
+	if books_amount <= 0.01 and plan_total > 0.01:
+		for r in planned:
+			r.status = "Paid"
+		marked_planned_paid = True
+		planned = []
+		paid = [r for r in splits if (r.status or "") == "Paid"]
+		plan_total = 0.0
+		paid_on_plan = sum(flt(r.amount) for r in paid)
+		covered = flt(paid_on_plan, 2)
+		unexplained = flt(books_amount - covered, 2)
+
 	doc.last_synced_on = frappe.utils.now_datetime()
 	# Ensure split ladders stay frozen (legacy rows may lack balance_as_of)
 	if splits and not getattr(doc, "balance_as_of", None):
@@ -2738,7 +2753,12 @@ def sync_account_schedule_from_books(name: str, as_of: str | None = None) -> dic
 	doc.save(ignore_permissions=True)
 
 	suggest_adjust_split = abs(unexplained) > 0.01
-	if not suggest_adjust_split:
+	# All Planned marked Paid and books ~0 (or only Paid awaiting posting) — no remap
+	if books_amount <= 0.01 and plan_total <= 0.01:
+		suggest_adjust_split = False
+	if marked_planned_paid:
+		action = "marked_paid"
+	elif not suggest_adjust_split:
 		action = "awaiting_books" if paid_on_plan > 0.01 else "unchanged"
 	else:
 		action = "reconcile"
@@ -2907,20 +2927,104 @@ def _consolidate_legacy_split_family(name: str) -> str | None:
 	return out.get("name") or doc.name
 
 
+def _sync_ignored_from_books(doc, *, as_of: str | None = None) -> dict[str, Any]:
+	"""Refresh an Ignored books-linked row from ERPNext.
+
+	- Still outstanding → update amount, stay Ignored
+	- Cleared in books → Paid
+	- Missing / cancelled in books → Cancelled
+	Does not restore to Planned — that stays Accept / status edit.
+	"""
+	name = doc.name
+	if not doc.source_doctype or not doc.source_name:
+		return {"name": name, "action": "skipped", "reason": "manual_row"}
+
+	sync_as_of = as_of or getattr(doc, "balance_as_of", None) or None
+	live = resolve_books_outstanding(
+		doc.company,
+		doc.source_doctype,
+		doc.source_name,
+		account=getattr(doc, "source_account", None),
+		as_of=sync_as_of,
+		source_row=getattr(doc, "source_row", None),
+	)
+	if not live.get("ok"):
+		return {
+			"name": name,
+			"action": "skipped",
+			"reason": live.get("reason") or "no_source",
+			"status": doc.status,
+		}
+
+	prev_amount = flt(doc.amount)
+	prev_status = doc.status
+	action = "unchanged"
+	grain = live.get("grain") or (
+		"account" if doc.source_doctype == "Account" else "voucher"
+	)
+
+	if live.get("cancelled") or live.get("missing"):
+		doc.status = "Cancelled"
+		doc.amount = 0
+		action = "cancelled"
+	elif live.get("cleared"):
+		# Settled in books — same as Planned refresh → Paid
+		doc.status = "Paid"
+		if prev_amount <= 0 and live.get("amount") is not None:
+			doc.amount = flt(live["amount"]) or prev_amount
+		action = "marked_paid"
+	else:
+		new_amt = max(flt(live.get("amount")), 0.0)
+		new_ce = live.get("cash_effect")
+		if new_ce == "Setoff":
+			new_ce = "Inflow"
+		ce_changed = new_ce in ("Outflow", "Inflow") and doc.cash_effect != new_ce
+		if ce_changed:
+			doc.cash_effect = new_ce
+		if live.get("due_date") and not doc.due_date:
+			doc.due_date = live["due_date"]
+		if abs(new_amt - prev_amount) > 0.01 or ce_changed:
+			doc.amount = new_amt
+			action = "amount_updated"
+		# Keep Ignored — user must explicitly restore
+
+	doc.last_synced_on = frappe.utils.now_datetime()
+	doc.save(ignore_permissions=True)
+
+	return {
+		"name": name,
+		"title": doc.title,
+		"action": action,
+		"status": doc.status,
+		"amount": flt(doc.amount),
+		"previous_amount": prev_amount,
+		"previous_status": prev_status,
+		"live_amount": flt(live.get("amount")),
+		"grain": grain,
+		"cash_effect": doc.cash_effect or "Outflow",
+		"parent_payment": doc.parent_payment,
+		"balance_as_of": str(doc.balance_as_of) if getattr(doc, "balance_as_of", None) else None,
+		"as_of_used": str(getdate(sync_as_of)) if sync_as_of else str(getdate(today())),
+		"suggest_unfreeze": False,
+		"live_today_amount": None,
+	}
+
+
 def sync_upcoming_payment_from_books(name: str, as_of: str | None = None) -> dict[str, Any]:
 	"""Refresh one Planned (or reopenable) Upcoming Payment from ERPNext books.
 
 	- Schedule table (Account / SI / PI): compare live books vs ladder.
 	- Legacy multi-doc SI/PI splits: consolidate onto one schedule, then compare.
 	- Single Account-grain: refresh GL amount (freeze date honored).
+	- Ignored: update amount from books; stay Ignored unless books are gone.
 	"""
 	doc = frappe.get_doc("LYQD Upcoming Payment", name)
 	if not is_erpnext_integration_enabled(doc.company):
 		frappe.throw(frappe._("Enable ERPNext integration to sync from books"))
 
-	# Ignored stays ignored until the user restores via Add to plan / status edit
+	# Ignored: sync amount / mark Paid if cleared; do not restore to Planned.
 	if doc.status == "Ignored":
-		return {"name": name, "action": "skipped", "reason": "ignored"}
+		return _sync_ignored_from_books(doc, as_of=as_of)
 
 	if doc.status not in ("Planned", "Paid"):
 		return {"name": name, "action": "skipped", "reason": "status"}

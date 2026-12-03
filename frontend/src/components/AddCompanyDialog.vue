@@ -312,7 +312,7 @@ async function save() {
       abbr: (form.abbr || '').trim() || null,
       books_source: source,
       books_company: source === 'Manual' ? null : form.books_company.trim(),
-      mirror_banks: source === 'Other Site' ? 1 : 0,
+      mirror_banks: source === 'Other Site' || source === 'This Site' ? 1 : 0,
     }
     if (source === 'Other Site') {
       payload.remote_site_url = form.remote_site_url.trim()
@@ -321,8 +321,13 @@ async function save() {
     }
     const res = await call('lyqd.api.spa.create_lyqd_company', payload)
     company.applyCreatedCompany(res)
-    toast.success(`Company ${res.name || payload.company_name} ready`)
+    const mirror = res.bank_mirror
+    const mirrorMsg = mirror
+      ? ` · Mirrored ${mirror.created || 0} new / ${mirror.updated || 0} bank account(s)`
+      : ''
+    toast.success(`Company ${res.name || payload.company_name} ready${mirrorMsg}`)
     if (res.bank_mirror_error) toast.error(res.bank_mirror_error)
+    if (mirror?.message && !(mirror.created || mirror.updated)) toast.warning(mirror.message)
     emit('created', res)
     emit('update:modelValue', false)
     reset()

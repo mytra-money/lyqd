@@ -180,11 +180,16 @@ def create_lyqd_company(
 	payload["user_permission_created"] = bool(perm_created)
 	payload["companies"] = get_user_companies()
 
-	if books_source == "Other Site" and int(mirror_banks or 0):
+	if int(mirror_banks or 0):
 		try:
-			from lyqd.cash.mirror_banks import mirror_remote_bank_accounts
+			if books_source == "Other Site":
+				from lyqd.cash.mirror_banks import mirror_remote_bank_accounts
 
-			payload["bank_mirror"] = mirror_remote_bank_accounts(doc.name)
+				payload["bank_mirror"] = mirror_remote_bank_accounts(doc.name)
+			elif books_source == "This Site":
+				from lyqd.cash.mirror_banks import mirror_local_bank_accounts
+
+				payload["bank_mirror"] = mirror_local_bank_accounts(doc.name)
 		except Exception as e:
 			frappe.log_error(title="LYQD bank mirror on create company")
 			payload["bank_mirror_error"] = str(e)
@@ -437,17 +442,43 @@ def get_morning_mis(company: str | None = None, horizon_days: int | str = 7) -> 
 
 
 @frappe.whitelist()
-def get_company_bank_account_options(company: str | None = None) -> dict:
+def get_company_bank_account_options(
+	company: str | None = None,
+	remirror: int | bool = 0,
+) -> dict:
 	"""
 	Company bank accounts for Policy / Banks selection.
 
 	From This Site or Other Site based on the LYQD Company's books settings.
+	Pass remirror=1 (e.g. Settings → Banks → Reload) to re-import from books.
 	"""
 	from lyqd.cash.bank_cash import get_company_bank_accounts
-	from lyqd.recommendations.settings import get_integration_settings, is_remote_source
+	from lyqd.recommendations.settings import (
+		SOURCE_THIS_SITE,
+		get_integration_settings,
+		is_remote_source,
+	)
 
 	company = company or _default_company()
 	settings = get_integration_settings(company)
+	books_source = settings.get("books_source") or settings.get("source") or "Manual"
+	bank_mirror = None
+	bank_mirror_error = None
+
+	if int(remirror or 0) and books_source in ("This Site", "Other Site"):
+		try:
+			if is_remote_source(company):
+				from lyqd.cash.mirror_banks import mirror_remote_bank_accounts
+
+				bank_mirror = mirror_remote_bank_accounts(company)
+			elif books_source == SOURCE_THIS_SITE or books_source == "This Site":
+				from lyqd.cash.mirror_banks import mirror_local_bank_accounts
+
+				bank_mirror = mirror_local_bank_accounts(company)
+		except Exception as e:
+			frappe.log_error(title="LYQD bank remirror on options")
+			bank_mirror_error = str(e)
+
 	try:
 		rows = get_company_bank_accounts(company)
 	except Exception as e:
@@ -456,14 +487,16 @@ def get_company_bank_account_options(company: str | None = None) -> dict:
 			"source": settings.get("source") or "This Site",
 			"books_company": settings.get("remote_company")
 			if is_remote_source(company)
-			else company,
+			else (settings.get("remote_company") or company),
 			"accounts": [],
 			"message": str(e),
 			"balance_source": None,
+			"bank_mirror": bank_mirror,
+			"bank_mirror_error": bank_mirror_error,
 		}
 
-	message = None
-	books_company = company
+	message = bank_mirror.get("message") if isinstance(bank_mirror, dict) else None
+	books_company = settings.get("remote_company") or company
 	source = "This Site"
 	mirrored = None
 	if is_remote_source(company):
@@ -473,12 +506,22 @@ def get_company_bank_account_options(company: str | None = None) -> dict:
 		if rows:
 			books_company = rows[0].get("books_company") or books_company
 			mirrored = {"count": len(rows)}
-		else:
+		elif not message:
 			url = settings.get("remote_site_url") or "the remote ERPNext site"
 			message = (
 				f"No company bank accounts on {url}. "
 				"Add Bank Accounts there (company account = Yes), then reconnect / reload. "
 				"LYQD mirrors them locally and never writes to the remote site."
+			)
+	elif books_source == "This Site":
+		source = "This Site"
+		books_company = settings.get("remote_company") or books_company
+		if rows:
+			mirrored = {"count": len(rows)}
+		elif not message:
+			message = (
+				f"No company bank accounts for {books_company}. "
+				"Add Bank Accounts on this site (company account = Yes), then reload."
 			)
 
 	return {
@@ -489,6 +532,8 @@ def get_company_bank_account_options(company: str | None = None) -> dict:
 		"balance_source": "this_site",
 		"mirrored": mirrored,
 		"remote_writes": False,
+		"bank_mirror": bank_mirror,
+		"bank_mirror_error": bank_mirror_error,
 	}
 
 
@@ -1322,6 +1367,14 @@ def save_erpnext_settings(doc: str | dict) -> dict:
 			payload["bank_mirror"] = mirror_remote_bank_accounts(lyqd_company)
 		except Exception as e:
 			frappe.log_error(title="LYQD bank mirror on save settings")
+			payload["bank_mirror_error"] = str(e)
+	elif books_source == "This Site":
+		try:
+			from lyqd.cash.mirror_banks import mirror_local_bank_accounts
+
+			payload["bank_mirror"] = mirror_local_bank_accounts(lyqd_company)
+		except Exception as e:
+			frappe.log_error(title="LYQD local bank mirror on save settings")
 			payload["bank_mirror_error"] = str(e)
 	return payload
 

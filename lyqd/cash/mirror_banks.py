@@ -1,4 +1,4 @@
-"""Mirror Other Site company Bank Accounts onto LYQD Bank Account (read remote, write local only)."""
+"""Mirror ERPNext Bank Accounts onto LYQD Bank Account (This Site or Other Site)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,139 @@ from typing import Any
 
 import frappe
 from frappe.utils import flt, getdate, today
+
+
+def list_local_erpnext_bank_accounts(books_company: str) -> list[dict[str, Any]]:
+	"""Company bank accounts on this site's ERPNext (is_company_account = Yes)."""
+	if not books_company or not frappe.db.exists("Company", books_company):
+		return []
+	if not frappe.db.exists("DocType", "Bank Account"):
+		return []
+
+	rows = frappe.get_all(
+		"Bank Account",
+		filters={
+			"company": books_company,
+			"is_company_account": 1,
+			"disabled": 0,
+		},
+		fields=[
+			"name",
+			"account_name",
+			"account",
+			"bank",
+			"is_default",
+			"account_type",
+			"bank_account_no",
+			"company",
+		],
+		order_by="is_default desc, account_name asc",
+	)
+
+	gl_accounts = sorted({r.get("account") for r in rows if r.get("account")})
+	ccy_by_account: dict[str, str] = {}
+	if gl_accounts and frappe.db.exists("DocType", "Account"):
+		for a in frappe.get_all(
+			"Account",
+			filters={"name": ("in", gl_accounts)},
+			fields=["name", "account_currency"],
+		):
+			if a.get("account_currency"):
+				ccy_by_account[a["name"]] = str(a["account_currency"]).upper()
+
+	for row in rows:
+		row["account_currency"] = ccy_by_account.get(row.get("account") or "") or None
+		row["books_source"] = "This Site"
+		row["books_company"] = books_company
+	return rows
+
+
+def mirror_local_bank_accounts(local_company: str) -> dict[str, Any]:
+	"""
+	Create/update LYQD Bank Account for each local ERPNext company Bank Account.
+
+	Used when books_source is This Site. Does not write back to Bank Account.
+	"""
+	local_company = local_company or _default_company()
+	if not local_company:
+		frappe.throw(frappe._("Company is required to mirror bank accounts"))
+	if not frappe.db.exists("LYQD Company", local_company):
+		frappe.throw(frappe._("LYQD Company {0} not found").format(local_company))
+
+	books_company = frappe.db.get_value("LYQD Company", local_company, "books_company")
+	if not books_company:
+		frappe.throw(
+			frappe._("Books company is required before mirroring bank accounts from this site.")
+		)
+	if not frappe.db.exists("Company", books_company):
+		frappe.throw(frappe._("Company {0} was not found on this site.").format(books_company))
+
+	frappe.db.set_value(
+		"LYQD Company",
+		local_company,
+		{
+			"books_source": "This Site",
+			"books_company": books_company,
+		},
+		update_modified=False,
+	)
+
+	local_rows = list_local_erpnext_bank_accounts(books_company)
+
+	created = 0
+	updated = 0
+	errors: list[str] = []
+	accounts: list[dict[str, Any]] = []
+
+	for row in local_rows:
+		try:
+			local_name, was_created = _ensure_mirrored_bank_account(local_company, row)
+		except Exception as e:
+			errors.append(f"{row.get('name')}: {e}")
+			frappe.log_error(title="LYQD mirror local bank account failed")
+			continue
+		if was_created:
+			created += 1
+		else:
+			updated += 1
+
+		accounts.append(
+			{
+				"name": local_name,
+				"account_name": row.get("account_name") or local_name,
+				"remote_bank_account": row["name"],
+				"bank": row.get("bank"),
+				"is_default": row.get("is_default"),
+				"books_source": "This Site",
+				"books_company": books_company,
+			}
+		)
+
+	_remap_policy_bank_accounts(local_company)
+
+	message = None
+	if not local_rows:
+		message = frappe._(
+			"No company bank accounts for {0}. Add Bank Accounts on this site "
+			"(company account = Yes), then reload."
+		).format(books_company)
+
+	if errors and not message:
+		message = frappe._("Some bank accounts could not be mirrored: {0}").format(
+			"; ".join(errors[:3])
+		)
+
+	return {
+		"company": local_company,
+		"books_company": books_company,
+		"created": created,
+		"updated": updated,
+		"accounts": accounts,
+		"errors": errors,
+		"message": message,
+		"balance_source": "lyqd",
+		"remote_bab_available": False,
+	}
 
 
 def list_mirrored_local_bank_accounts(

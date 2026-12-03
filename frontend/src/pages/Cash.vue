@@ -222,7 +222,7 @@ const cash = computed(() => ({
 }))
 const loading = computed(() => cache.cashLoading && !cash.value.data)
 
-/** Manual / This Site: add locally. Other Site (remote ERPNext): mirrored only. */
+/** Manual: add locally. This Site: mirrored from local Bank Account (+ Add). Other Site: mirrored only. */
 const canAddBanks = computed(() => {
   if (cash.value.data?.can_add_banks != null) return !!cash.value.data.can_add_banks
   return (cash.value.data?.books_source || 'Manual') !== 'Other Site'

@@ -255,7 +255,7 @@
               <Button
                 variant="outline"
                 :loading="bankOptions.loading"
-                @click="bankOptions.reload()"
+                @click="reloadBanks"
               >
                 Reload
               </Button>
@@ -918,10 +918,31 @@ function toggleBank(ba) {
 const bankOptions = createResource({
   url: 'lyqd.api.spa.get_company_bank_account_options',
   makeParams() {
-    return { company: company.current }
+    return { company: company.current, remirror: 0 }
   },
   auto: false,
 })
+
+async function reloadBanks() {
+  try {
+    const res = await call('lyqd.api.spa.get_company_bank_account_options', {
+      company: company.current,
+      remirror: 1,
+    })
+    bankOptions.setData(res)
+    const mirror = res.bank_mirror
+    if (res.bank_mirror_error) {
+      toast.error(res.bank_mirror_error)
+    } else if (mirror) {
+      toast.success(
+        `Mirrored ${mirror.created || 0} new / ${mirror.updated || 0} bank account(s)`,
+      )
+      if (mirror.message && !(mirror.created || mirror.updated)) toast.warning(mirror.message)
+    }
+  } catch (e) {
+    toast.error(e.messages?.[0] || e.message || 'Could not reload banks')
+  }
+}
 
 const bankAccountList = computed(() => bankOptions.data?.accounts || [])
 
@@ -1407,20 +1428,28 @@ async function connectRemote() {
 async function saveActive() {
   saving.value = true
   try {
+    let bankMirrorMsg = ''
     if (activeTab.value === 'investment') {
       await saveProduct()
     } else if (activeTab.value === 'integrations') {
       if (erpForm.source === 'Other Site' && !remoteConnected.value && !savedErp.has_remote_api_secret) {
         await connectRemote()
       } else {
-        await saveErp()
+        const data = await saveErp()
         if (accountsPickerReady.value) accountOptions.reload()
+        const mirror = data?.bank_mirror
+        if (data?.bank_mirror_error) toast.error(data.bank_mirror_error)
+        else if (mirror) {
+          bankMirrorMsg = ` · Mirrored ${mirror.created || 0} new / ${mirror.updated || 0} bank account(s)`
+          if (mirror.message && !(mirror.created || mirror.updated)) toast.warning(mirror.message)
+        }
+        bankOptions.reload()
       }
       await savePolicy()
     } else {
       await savePolicy()
     }
-    toast.success('Settings saved')
+    toast.success('Settings saved' + bankMirrorMsg)
   } catch (e) {
     toast.error(e.messages?.[0] || e.message || 'Save failed')
   } finally {

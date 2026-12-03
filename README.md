@@ -145,7 +145,7 @@ Books are **optional**. Free cash still works with manual bank balances and comm
 | **This site** | Use ERPNext on the same Frappe site for suggestions |
 | **Other site** | Connect a remote ERPNext with URL + API key / secret |
 
-On Other site (and when settings save/probe succeeds), company **Bank Account** masters can be **mirrored** into LYQD. Statement balances stay in LYQD.
+On **This site** or **Other site** (create, settings save, Connect, or Banks → Reload), company **Bank Account** masters with *Company Account = Yes* are **mirrored** into LYQD. Statement balances stay in LYQD.
 
 ### What LYQD reads from books
 

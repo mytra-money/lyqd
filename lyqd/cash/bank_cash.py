@@ -205,7 +205,7 @@ def get_eligible_bank_cash(company: str, as_of: str | None = None) -> dict[str, 
 		"selection": "policy" if selected else "all_company_accounts",
 		"selected_bank_accounts": selected or [],
 		"balance_source": "lyqd",
-		# Manual / This Site: user can add LYQD Bank Accounts. Other Site: mirrored only.
+		# Manual / This Site: add locally (This Site also mirrors ERPNext Bank Account). Other Site: mirrored only.
 		"can_add_banks": books_source != "Other Site",
 		"message": None,
 		"mirrored": None,

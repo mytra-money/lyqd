@@ -7,7 +7,8 @@ app_license = "mit"
 app_home = "/lyqd"
 
 # ERPNext is optional (This Site books). Other Site / Manual work on Frappe + LYQD only.
-required_apps = ["frappe"]
+# No required_apps — Frappe is implicit; declaring it trips Pilot unless mirrored in
+# pyproject [tool.bench.frappe-dependencies].
 
 add_to_apps_screen = [
 	{
